@@ -1,4 +1,5 @@
 import prisma from '../utils/prisma.js';
+import fxService from '../services/fxService.js';
 
 /**
  * FX Intelligence & Quantitative Analytics Engine
@@ -31,56 +32,65 @@ export class IntelligenceEngine {
     const quoteCode = (quote || 'INR').toUpperCase();
 
     // Fetch all historical records ordered chronologically
-    let records = await prisma.exchangeRate.findMany({
-      where: {
-        baseCurrency: baseCode,
-        quoteCurrency: quoteCode
-      },
-      orderBy: {
-        timestamp: 'asc'
-      }
-    });
+    let records = [];
+    try {
+      records = await prisma.exchangeRate.findMany({
+        where: {
+          baseCurrency: baseCode,
+          quoteCurrency: quoteCode
+        },
+        orderBy: {
+          timestamp: 'asc'
+        }
+      });
 
-    if ((!records || records.length === 0) && baseCode !== quoteCode) {
-      // Triangulate historical series via USD
-      const [quoteSeries, baseSeries] = await Promise.all([
-        prisma.exchangeRate.findMany({
-          where: { baseCurrency: 'USD', quoteCurrency: quoteCode },
-          orderBy: { timestamp: 'asc' }
-        }),
-        baseCode === 'USD'
-          ? []
-          : prisma.exchangeRate.findMany({
-              where: { baseCurrency: 'USD', quoteCurrency: baseCode },
-              orderBy: { timestamp: 'asc' }
-            })
-      ]);
+      if ((!records || records.length === 0) && baseCode !== quoteCode) {
+        // Triangulate historical series via USD
+        const [quoteSeries, baseSeries] = await Promise.all([
+          prisma.exchangeRate.findMany({
+            where: { baseCurrency: 'USD', quoteCurrency: quoteCode },
+            orderBy: { timestamp: 'asc' }
+          }),
+          baseCode === 'USD'
+            ? []
+            : prisma.exchangeRate.findMany({
+                where: { baseCurrency: 'USD', quoteCurrency: baseCode },
+                orderBy: { timestamp: 'asc' }
+              })
+        ]);
 
-      if (quoteSeries.length > 0) {
-        if (baseCode === 'USD') {
-          records = quoteSeries;
-        } else if (baseSeries.length > 0) {
-          const baseMap = new Map();
-          for (const b of baseSeries) {
-            const dayKey = b.timestamp.toISOString().split('T')[0];
-            baseMap.set(dayKey, b.rate);
+        if (quoteSeries.length > 0) {
+          if (baseCode === 'USD') {
+            records = quoteSeries;
+          } else if (baseSeries.length > 0) {
+            const baseMap = new Map();
+            for (const b of baseSeries) {
+              const dayKey = b.timestamp.toISOString().split('T')[0];
+              baseMap.set(dayKey, b.rate);
+            }
+
+            records = quoteSeries.map(q => {
+              const dayKey = q.timestamp.toISOString().split('T')[0];
+              const bRate = baseMap.get(dayKey) || baseSeries[baseSeries.length - 1]?.rate || 1;
+              const rawRate = q.rate / bRate;
+              const rate = bRate > 0 ? Number(rawRate.toFixed(rawRate < 0.05 ? 6 : 4)) : q.rate;
+              return {
+                rate,
+                timestamp: q.timestamp,
+                source: q.source,
+                baseCurrency: baseCode,
+                quoteCurrency: quoteCode
+              };
+            });
           }
-
-          records = quoteSeries.map(q => {
-            const dayKey = q.timestamp.toISOString().split('T')[0];
-            const bRate = baseMap.get(dayKey) || baseSeries[baseSeries.length - 1]?.rate || 1;
-            const rawRate = q.rate / bRate;
-            const rate = bRate > 0 ? Number(rawRate.toFixed(rawRate < 0.05 ? 6 : 4)) : q.rate;
-            return {
-              rate,
-              timestamp: q.timestamp,
-              source: q.source,
-              baseCurrency: baseCode,
-              quoteCurrency: quoteCode
-            };
-          });
         }
       }
+    } catch (dbErr) {
+      console.warn(`[IntelligenceEngine] DB lookup failed for ${baseCode}/${quoteCode}, using live fallback:`, dbErr.message);
+    }
+
+    if (!records || records.length === 0) {
+      records = await fxService.getLiveHistoricalSeries(baseCode, quoteCode, 90);
     }
 
     if (!records || records.length === 0) {
