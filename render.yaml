@@ -9,7 +9,7 @@ services:
     name: fxpulse
     env: node
     plan: free
-    buildCommand: npm run build && npm --prefix server run prisma:push && npm --prefix server run seed
+    buildCommand: npm run build && (npm --prefix server run prisma:push && npm --prefix server run seed || echo "DB unavailable during build, continuing with live FX fallback")
     startCommand: npm start
     envVars:
       - key: DATABASE_URL

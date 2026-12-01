@@ -1,41 +1,42 @@
 import prisma from '../utils/prisma.js';
 import fxService from '../services/fxService.js';
 
+const STANDARD_CURRENCIES = [
+  { code: 'USD', name: 'US Dollar', symbol: '$' },
+  { code: 'EUR', name: 'Euro', symbol: '€' },
+  { code: 'GBP', name: 'British Pound', symbol: '£' },
+  { code: 'INR', name: 'Indian Rupee', symbol: '₹' },
+  { code: 'JPY', name: 'Japanese Yen', symbol: '¥' },
+  { code: 'CAD', name: 'Canadian Dollar', symbol: 'CA$' },
+  { code: 'AUD', name: 'Australian Dollar', symbol: 'A$' },
+  { code: 'CHF', name: 'Swiss Franc', symbol: 'CHF' },
+  { code: 'CNY', name: 'Chinese Yuan', symbol: '¥' },
+  { code: 'SGD', name: 'Singapore Dollar', symbol: 'S$' },
+  { code: 'AED', name: 'UAE Dirham', symbol: 'د.إ' },
+  { code: 'NZD', name: 'New Zealand Dollar', symbol: 'NZ$' },
+  { code: 'HKD', name: 'Hong Kong Dollar', symbol: 'HK$' },
+  { code: 'KRW', name: 'South Korean Won', symbol: '₩' },
+  { code: 'BRL', name: 'Brazilian Real', symbol: 'R$' },
+  { code: 'ZAR', name: 'South African Rand', symbol: 'R' },
+  { code: 'SAR', name: 'Saudi Riyal', symbol: '﷼' },
+  { code: 'QAR', name: 'Qatari Riyal', symbol: 'QR' },
+  { code: 'THB', name: 'Thai Baht', symbol: '฿' }
+];
+
 export const getCurrencies = async (req, res) => {
   try {
-    let currencies = await prisma.currency.findMany({
+    const currencies = await prisma.currency.findMany({
       orderBy: { code: 'asc' }
     });
 
     if (!currencies || currencies.length === 0) {
-      // Fallback standard currencies
-      const standard = [
-        { code: 'USD', name: 'US Dollar', symbol: '$' },
-        { code: 'EUR', name: 'Euro', symbol: '€' },
-        { code: 'GBP', name: 'British Pound', symbol: '£' },
-        { code: 'INR', name: 'Indian Rupee', symbol: '₹' },
-        { code: 'JPY', name: 'Japanese Yen', symbol: '¥' },
-        { code: 'CAD', name: 'Canadian Dollar', symbol: 'CA$' },
-        { code: 'AUD', name: 'Australian Dollar', symbol: 'A$' },
-        { code: 'CHF', name: 'Swiss Franc', symbol: 'CHF' },
-        { code: 'CNY', name: 'Chinese Yuan', symbol: '¥' },
-        { code: 'SGD', name: 'Singapore Dollar', symbol: 'S$' },
-        { code: 'AED', name: 'UAE Dirham', symbol: 'د.إ' },
-        { code: 'NZD', name: 'New Zealand Dollar', symbol: 'NZ$' },
-        { code: 'HKD', name: 'Hong Kong Dollar', symbol: 'HK$' },
-        { code: 'KRW', name: 'South Korean Won', symbol: '₩' },
-        { code: 'BRL', name: 'Brazilian Real', symbol: 'R$' },
-        { code: 'ZAR', name: 'South African Rand', symbol: 'R' },
-        { code: 'SAR', name: 'Saudi Riyal', symbol: '﷼' },
-        { code: 'QAR', name: 'Qatari Riyal', symbol: 'QR' },
-        { code: 'THB', name: 'Thai Baht', symbol: '฿' }
-      ];
-      return res.json({ success: true, count: standard.length, data: standard });
+      return res.json({ success: true, count: STANDARD_CURRENCIES.length, data: STANDARD_CURRENCIES });
     }
 
     res.json({ success: true, count: currencies.length, data: currencies });
   } catch (error) {
-    res.status(500).json({ success: false, message: error.message });
+    console.warn('[getCurrencies] DB fallback to standard currencies:', error.message);
+    res.json({ success: true, count: STANDARD_CURRENCIES.length, data: STANDARD_CURRENCIES });
   }
 };
 
@@ -103,44 +104,53 @@ export const getPairRate = async (req, res) => {
   const quote = (req.params.quote || 'INR').toUpperCase();
 
   try {
-    let rateRecord = await prisma.exchangeRate.findFirst({
-      where: {
-        baseCurrency: base,
-        quoteCurrency: quote
-      },
-      orderBy: { timestamp: 'desc' }
-    });
-
-    if (!rateRecord && base !== quote) {
-      // Triangulate via USD if available
-      const [usdToQuote, usdToBase] = await Promise.all([
-        prisma.exchangeRate.findFirst({
-          where: { baseCurrency: 'USD', quoteCurrency: quote },
-          orderBy: { timestamp: 'desc' }
-        }),
-        base === 'USD' ? { rate: 1.0, timestamp: new Date(), source: 'Reference' } : prisma.exchangeRate.findFirst({
-          where: { baseCurrency: 'USD', quoteCurrency: base },
-          orderBy: { timestamp: 'desc' }
-        })
-      ]);
-
-      if (usdToQuote && usdToBase && usdToBase.rate > 0) {
-        const rawRate = usdToQuote.rate / usdToBase.rate;
-        const derivedRate = Number(rawRate.toFixed(rawRate < 0.05 ? 6 : 4));
-        rateRecord = {
+    let rateRecord = null;
+    try {
+      rateRecord = await prisma.exchangeRate.findFirst({
+        where: {
           baseCurrency: base,
-          quoteCurrency: quote,
-          rate: derivedRate,
-          timestamp: usdToQuote.timestamp || new Date(),
-          source: usdToQuote.source || 'FXPulse Derived'
-        };
+          quoteCurrency: quote
+        },
+        orderBy: { timestamp: 'desc' }
+      });
+
+      if (!rateRecord && base !== quote) {
+        // Triangulate via USD if available
+        const [usdToQuote, usdToBase] = await Promise.all([
+          prisma.exchangeRate.findFirst({
+            where: { baseCurrency: 'USD', quoteCurrency: quote },
+            orderBy: { timestamp: 'desc' }
+          }),
+          base === 'USD' ? { rate: 1.0, timestamp: new Date(), source: 'Reference' } : prisma.exchangeRate.findFirst({
+            where: { baseCurrency: 'USD', quoteCurrency: base },
+            orderBy: { timestamp: 'desc' }
+          })
+        ]);
+
+        if (usdToQuote && usdToBase && usdToBase.rate > 0) {
+          const rawRate = usdToQuote.rate / usdToBase.rate;
+          const derivedRate = Number(rawRate.toFixed(rawRate < 0.05 ? 6 : 4));
+          rateRecord = {
+            baseCurrency: base,
+            quoteCurrency: quote,
+            rate: derivedRate,
+            timestamp: usdToQuote.timestamp || new Date(),
+            source: usdToQuote.source || 'FXPulse Derived'
+          };
+        }
       }
+    } catch (dbErr) {
+      console.warn(`[getPairRate] DB lookup failed for ${base}/${quote}, using live fallback:`, dbErr.message);
+    }
+
+    if (!rateRecord) {
+      rateRecord = await fxService.getLivePairRate(base, quote);
     }
 
     if (!rateRecord) {
       return res.status(404).json({
         success: false,
-        message: `No stored rate found for pair ${base}/${quote}`
+        message: `No rate found for pair ${base}/${quote}`
       });
     }
 
@@ -175,55 +185,64 @@ export const getPairHistory = async (req, res) => {
   cutoffDate.setDate(cutoffDate.getDate() - days);
 
   try {
-    let records = await prisma.exchangeRate.findMany({
-      where: {
-        baseCurrency: base,
-        quoteCurrency: quote,
-        timestamp: { gte: cutoffDate }
-      },
-      orderBy: { timestamp: 'asc' }
-    });
+    let records = [];
+    try {
+      records = await prisma.exchangeRate.findMany({
+        where: {
+          baseCurrency: base,
+          quoteCurrency: quote,
+          timestamp: { gte: cutoffDate }
+        },
+        orderBy: { timestamp: 'asc' }
+      });
 
-    if (records.length === 0 && base !== quote) {
-      // Triangulate historical series via USD
-      const [quoteSeries, baseSeries] = await Promise.all([
-        prisma.exchangeRate.findMany({
-          where: { baseCurrency: 'USD', quoteCurrency: quote, timestamp: { gte: cutoffDate } },
-          orderBy: { timestamp: 'asc' }
-        }),
-        base === 'USD'
-          ? []
-          : prisma.exchangeRate.findMany({
-              where: { baseCurrency: 'USD', quoteCurrency: base, timestamp: { gte: cutoffDate } },
-              orderBy: { timestamp: 'asc' }
-            })
-      ]);
+      if (records.length === 0 && base !== quote) {
+        // Triangulate historical series via USD
+        const [quoteSeries, baseSeries] = await Promise.all([
+          prisma.exchangeRate.findMany({
+            where: { baseCurrency: 'USD', quoteCurrency: quote, timestamp: { gte: cutoffDate } },
+            orderBy: { timestamp: 'asc' }
+          }),
+          base === 'USD'
+            ? []
+            : prisma.exchangeRate.findMany({
+                where: { baseCurrency: 'USD', quoteCurrency: base, timestamp: { gte: cutoffDate } },
+                orderBy: { timestamp: 'asc' }
+              })
+        ]);
 
-      if (quoteSeries.length > 0) {
-        if (base === 'USD') {
-          records = quoteSeries;
-        } else if (baseSeries.length > 0) {
-          const baseMap = new Map();
-          for (const b of baseSeries) {
-            const dayKey = b.timestamp.toISOString().split('T')[0];
-            baseMap.set(dayKey, b.rate);
+        if (quoteSeries.length > 0) {
+          if (base === 'USD') {
+            records = quoteSeries;
+          } else if (baseSeries.length > 0) {
+            const baseMap = new Map();
+            for (const b of baseSeries) {
+              const dayKey = b.timestamp.toISOString().split('T')[0];
+              baseMap.set(dayKey, b.rate);
+            }
+
+            records = quoteSeries.map(q => {
+              const dayKey = q.timestamp.toISOString().split('T')[0];
+              const bRate = baseMap.get(dayKey) || baseSeries[baseSeries.length - 1]?.rate || 1;
+              const rawRate = q.rate / bRate;
+              const rate = bRate > 0 ? Number(rawRate.toFixed(rawRate < 0.05 ? 6 : 4)) : q.rate;
+              return {
+                rate,
+                timestamp: q.timestamp,
+                source: q.source,
+                baseCurrency: base,
+                quoteCurrency: quote
+              };
+            });
           }
-
-          records = quoteSeries.map(q => {
-            const dayKey = q.timestamp.toISOString().split('T')[0];
-            const bRate = baseMap.get(dayKey) || baseSeries[baseSeries.length - 1]?.rate || 1;
-            const rawRate = q.rate / bRate;
-            const rate = bRate > 0 ? Number(rawRate.toFixed(rawRate < 0.05 ? 6 : 4)) : q.rate;
-            return {
-              rate,
-              timestamp: q.timestamp,
-              source: q.source,
-              baseCurrency: base,
-              quoteCurrency: quote
-            };
-          });
         }
       }
+    } catch (dbErr) {
+      console.warn(`[getPairHistory] DB lookup failed for ${base}/${quote}, using live fallback:`, dbErr.message);
+    }
+
+    if (records.length === 0) {
+      records = await fxService.getLiveHistoricalSeries(base, quote, days);
     }
 
     res.json({

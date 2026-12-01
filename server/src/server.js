@@ -6,6 +6,8 @@ import morgan from 'morgan';
 import dotenv from 'dotenv';
 import apiRouter from './routes/api.js';
 import { initCronJobs, setSocketIO } from './jobs/cronJobs.js';
+import prisma from './utils/prisma.js';
+import fxService from './services/fxService.js';
 
 // Load environment variables
 dotenv.config();
@@ -96,6 +98,22 @@ app.use((err, req, res, next) => {
   });
 });
 
+// Non-blocking startup auto-seed when database is empty
+async function ensureDatabaseSeeded() {
+  try {
+    const rateCount = await prisma.exchangeRate.count();
+    if (rateCount === 0) {
+      console.log('[Startup] Empty exchangeRate table detected. Auto-seeding live & historical FX data...');
+      await fxService.seedHistoricalRates(120);
+      await fxService.syncRatesToDatabase(['USD', 'EUR', 'GBP']);
+      console.log('[Startup] Auto-seed completed.');
+      io.emit('rates:updated', { timestamp: new Date(), source: 'Startup Seed' });
+    }
+  } catch (err) {
+    console.warn('[Startup] Auto-seed skipped (DB unavailable or not initialized):', err.message);
+  }
+}
+
 // Start Server and Cron
 server.listen(PORT, () => {
   console.log(`====================================================`);
@@ -105,6 +123,9 @@ server.listen(PORT, () => {
 
   // Initialize scheduled ingestion
   initCronJobs();
+
+  // Ensure DB is seeded in background without blocking startup
+  ensureDatabaseSeeded();
 });
 
 export { app, server, io };
